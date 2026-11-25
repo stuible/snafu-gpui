@@ -639,7 +639,7 @@ impl TextSystem {
                 }
             }
         };
-        if let Some(error) = font_error {
+        if let Some(error) = font_error.filter(|_| !used_last_resort) {
             log::warn!("failed to load font {font:?}: {error:#}");
         }
         if used_last_resort
