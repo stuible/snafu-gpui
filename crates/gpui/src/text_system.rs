@@ -613,14 +613,22 @@ impl TextSystem {
                     });
                     (Some(font_id), false)
                 } else {
-                    let font_id = self.all_font_names().into_iter().find_map(|name| {
-                        let mut candidate = crate::font(name);
-                        candidate.weight = font.weight;
-                        candidate.style = font.style;
-                        candidate.features = font.features.clone();
-                        candidate.fallbacks = font.fallbacks.clone();
-                        lookup_font(&candidate)
-                    });
+                    let available_fonts = self.all_font_names();
+                    let font_id = available_fonts
+                        .iter()
+                        .find_map(|name| {
+                            let mut candidate = crate::font(name);
+                            candidate.weight = font.weight;
+                            candidate.style = font.style;
+                            candidate.features = font.features.clone();
+                            candidate.fallbacks = font.fallbacks.clone();
+                            lookup_font(&candidate)
+                        })
+                        .or_else(|| {
+                            available_fonts
+                                .iter()
+                                .find_map(|name| lookup_font(&crate::font(name)))
+                        });
                     if let Some(font_id) = font_id {
                         font_ids.with_upgraded(|font_ids| {
                             font_ids.insert(font.clone(), CachedFont::Fallback(font_id));
@@ -1335,7 +1343,9 @@ mod font_resolution_tests {
         }
 
         fn font_id(&self, descriptor: &Font) -> Result<FontId> {
-            if descriptor.family.as_ref() == "Fira Sans" {
+            if descriptor.family.as_ref() == "Fira Sans"
+                && descriptor.weight == FontWeight::default()
+            {
                 Ok(FontId(42))
             } else {
                 anyhow::bail!("font unavailable")
@@ -1407,7 +1417,7 @@ mod font_resolution_tests {
     #[test]
     fn resolves_to_an_installed_font_after_the_fallback_stack_fails() {
         let text_system = TextSystem::new(Arc::new(FiraOnlyTextSystem));
-        let requested = font(".SystemUIFont");
+        let requested = font(".SystemUIFont").bold();
 
         assert_eq!(text_system.resolve_font(&requested), FontId(42));
         assert_eq!(text_system.resolve_font(&requested), FontId(42));
