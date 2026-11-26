@@ -2486,10 +2486,14 @@ impl Window {
     }
 }
 
+/// How GPUI handled a dispatched input event, for the platform to act on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[expect(missing_docs)]
 pub struct DispatchEventResult {
+    /// Whether the event still propagates, that is, no handler called `stop_propagation`.
     pub propagate: bool,
+    /// Whether a handler called `prevent_default`. For a pointer [`ScrollEvent`] this also
+    /// means a GPUI scroll container consumed the wheel, so the platform should not scroll
+    /// anything underneath it.
     pub default_prevented: bool,
 }
 
@@ -3623,8 +3627,9 @@ impl Window {
         }
     }
 
-    /// Call to prevent the default action of an event. Currently only used to prevent
-    /// parent elements from becoming focused on mouse down.
+    /// Call to prevent the default action of an event. Used to stop parent elements from
+    /// becoming focused on mouse down. Scrollable containers also call it when they consume
+    /// a pointer [`ScrollEvent`], so the platform can let unconsumed wheel input through.
     pub fn prevent_default(&mut self) {
         self.default_prevented = true;
     }
