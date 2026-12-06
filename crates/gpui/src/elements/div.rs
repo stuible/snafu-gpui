@@ -3054,7 +3054,7 @@ impl Interactivity {
                             && mouse_down.button == MouseButton::Left
                         {
                             *clicked_state.borrow_mut() = ElementClickedState::default();
-                            let cursor_offset = event.position - hitbox.origin;
+                            let cursor_offset = mouse_down.position - hitbox.origin;
                             let drag = (listener.render)(
                                 listener.value.as_ref(),
                                 cursor_offset,
@@ -4526,8 +4526,8 @@ mod tests {
     use super::*;
     use crate::{
         AnyWindowHandle, AppContext as _, Context, Entity, GestureTuning, InputEvent, Keystroke,
-        MouseMoveEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext,
-        TouchEvent, TouchId, VisualTestContext, canvas, util::FluentBuilder as _,
+        Modifiers, MouseMoveEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource,
+        TestAppContext, TouchEvent, TouchId, VisualTestContext, canvas, util::FluentBuilder as _,
     };
     use std::{cell::Cell, rc::Weak};
 
@@ -6023,5 +6023,61 @@ mod tests {
         assert_eq!(bounds("cell-0").origin.x, px(0.));
         assert_eq!(bounds("cell-1").origin.x, px(100.));
         assert_eq!(bounds("cell-2").origin.x, px(300.));
+    }
+
+    struct DragGhost;
+
+    impl Render for DragGhost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size(px(10.))
+        }
+    }
+
+    struct DragSourceView {
+        offsets: Rc<RefCell<Vec<Point<Pixels>>>>,
+    }
+
+    impl Render for DragSourceView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let offsets = self.offsets.clone();
+            div().size_full().child(
+                div()
+                    .id("drag-source")
+                    .ml(px(20.))
+                    .mt(px(20.))
+                    .size(px(50.))
+                    .on_drag((), move |_, offset, _, cx| {
+                        offsets.borrow_mut().push(offset);
+                        cx.new(|_| DragGhost)
+                    }),
+            )
+        }
+    }
+
+    /// A fast first move can cross the drag threshold by many pixels. The grab offset must
+    /// still be where the button went down, or the ghost trails the pointer by that jump for
+    /// the whole drag.
+    #[gpui::test]
+    fn drag_offset_is_measured_from_the_press_not_the_first_move(cx: &mut TestAppContext) {
+        let offsets = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let offsets = offsets.clone();
+            move |_, _| DragSourceView { offsets }
+        });
+        cx.simulate_mouse_move(point(px(30.), px(30.)), None, Modifiers::default());
+        cx.simulate_mouse_down(
+            point(px(30.), px(30.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            point(px(52.), px(41.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+
+        assert_eq!(*offsets.borrow(), vec![point(px(10.), px(10.))]);
+        let active = cx.update(|_, cx| cx.active_drag.as_ref().map(|drag| drag.cursor_offset));
+        assert_eq!(active, Some(point(px(10.), px(10.))));
     }
 }
