@@ -4768,4 +4768,32 @@ mod tests {
                 .load::<*mut AnyObject>(screen)
         }
     }
+
+    /// GPUIView answers the accessibility questions AppKit sends it (children, focus and hit
+    /// tests) itself. AppKit asks the view under the pointer and the first responder, both
+    /// GPUIView, so a view falling back to NSView's answers reports the window instead of the
+    /// control: pointing tools cannot press a control and screen readers cannot follow focus.
+    #[test]
+    fn gpui_view_implements_its_own_accessibility_methods() {
+        // SAFETY: the class is registered at load time and lives for the process.
+        let view = unsafe { &*VIEW_CLASS };
+        for selector in [
+            sel!(accessibilityChildren),
+            sel!(accessibilityFocusedUIElement),
+            sel!(accessibilityHitTest:),
+        ] {
+            let own = view
+                .instance_method(selector)
+                .map(|method| method.implementation());
+            let inherited = class!(NSView)
+                .instance_method(selector)
+                .map(|method| method.implementation());
+            assert!(own.is_some(), "GPUIView responds to {selector:?}");
+            assert_ne!(
+                own.map(|imp| imp as usize),
+                inherited.map(|imp| imp as usize),
+                "GPUIView answers {selector:?} itself"
+            );
+        }
+    }
 }
