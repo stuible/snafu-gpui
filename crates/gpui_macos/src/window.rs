@@ -266,6 +266,10 @@ unsafe fn build_classes() {
                 sel!(characterIndexForPoint:),
                 character_index_for_point as extern "C" fn(_, Sel, NSPoint) -> NSUInteger,
             );
+            decl.add_method(
+                sel!(accessibilityHitTest:),
+                accessibility_hit_test as extern "C" fn(_, Sel, NSPoint) -> *mut AnyObject,
+            );
             decl.register()
         };
         BLURRED_VIEW_CLASS = {
@@ -3763,6 +3767,29 @@ extern "C" fn view_did_change_effective_appearance(this: &AnyObject, _: Sel) {
     }
 }
 
+/// Snafu: hands accessibility hit tests to the content view, where AccessKit's adapter lives.
+///
+/// `SubclassingAdapter::for_window` installs AccessKit on the window's content view, but GPUI
+/// draws in this view, a subview filling it. AppKit sends `accessibilityHitTest:` to the deepest
+/// view under the point, so AccessKit's tree was never consulted and pointing tools (Voice
+/// Control, `AXUIElementCopyElementAtPosition`) found the window instead of the control there.
+/// When the content view has no adapter its own hit test may descend back into this view; the
+/// re-entry falls through to NSView's hit test instead of recursing.
+extern "C" fn accessibility_hit_test(this: &AnyObject, _: Sel, point: NSPoint) -> *mut AnyObject {
+    thread_local! {
+        static FORWARDING: Cell<bool> = const { Cell::new(false) };
+    }
+    unsafe {
+        let superview: *mut AnyObject = msg_send![this, superview];
+        if !superview.is_null() && !FORWARDING.replace(true) {
+            let hit: *mut AnyObject = msg_send![superview, accessibilityHitTest: point];
+            FORWARDING.set(false);
+            return hit;
+        }
+        msg_send![super(this, class!(NSView)), accessibilityHitTest: point]
+    }
+}
+
 extern "C" fn accepts_first_mouse(this: &AnyObject, _: Sel, _: *mut AnyObject) -> Bool {
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.as_ref().lock();
@@ -4689,5 +4716,86 @@ mod tests {
                 .expect("test screen description ivar")
                 .load::<*mut AnyObject>(screen)
         }
+    }
+
+    /// A view with GPUI's accessibility hit test inside a view of `content_class`, as
+    /// `MacWindow` places its view in the window's content view. GPUI's own view class is not
+    /// used because its other methods read a window state these tests have no window for.
+    fn gpui_view_in(content_class: &AnyClass) -> (Retained<AnyObject>, Retained<AnyObject>) {
+        static VIEW: std::sync::OnceLock<&'static AnyClass> = std::sync::OnceLock::new();
+        let view_class = VIEW.get_or_init(|| {
+            let mut builder =
+                ClassBuilder::new(c"GPUIHitTestView", class!(NSView)).expect("test view class");
+            unsafe {
+                builder.add_method(
+                    sel!(accessibilityHitTest:),
+                    accessibility_hit_test as extern "C" fn(_, _, _) -> _,
+                );
+            }
+            builder.register()
+        });
+        let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(100., 100.));
+        // SAFETY: both classes are NSView subclasses initialised with a frame.
+        unsafe {
+            let allocated: objc2::rc::Allocated<AnyObject> = msg_send![content_class, alloc];
+            let content: Retained<AnyObject> = msg_send![allocated, initWithFrame: frame];
+            let allocated: objc2::rc::Allocated<AnyObject> = msg_send![*view_class, alloc];
+            let view: Retained<AnyObject> = msg_send![allocated, initWithFrame: frame];
+            let _: () = msg_send![&*content, addSubview: &*view];
+            (content, view)
+        }
+    }
+
+    /// AppKit sends `accessibilityHitTest:` to the deepest view under the point, which is GPUI's
+    /// view, while AccessKit answers on the content view. The GPUI view hands the hit test to the
+    /// content view, so the control AccessKit finds there is what a pointing tool gets.
+    #[test]
+    fn the_gpui_view_hands_accessibility_hit_tests_to_the_content_view() {
+        // The stand-in for AccessKit's answer: an object no default hit test returns.
+        static ANSWER: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        fn answer() -> *mut AnyObject {
+            *ANSWER.get_or_init(|| {
+                // SAFETY: a plain NSObject, leaked so the pointer stays valid for the process.
+                let object: Retained<AnyObject> = unsafe { msg_send![class!(NSObject), new] };
+                Retained::into_raw(object) as usize
+            }) as *mut AnyObject
+        }
+        extern "C" fn answer_hit_test(_: &AnyObject, _: Sel, _: NSPoint) -> *mut AnyObject {
+            answer()
+        }
+        let class = {
+            let mut builder = ClassBuilder::new(c"GPUIHitTestContentView", class!(NSView))
+                .expect("test content view class");
+            unsafe {
+                builder.add_method(
+                    sel!(accessibilityHitTest:),
+                    answer_hit_test as extern "C" fn(_, _, _) -> _,
+                );
+            }
+            builder.register()
+        };
+        autoreleasepool(|_| {
+            let (_content, view) = gpui_view_in(class);
+            // SAFETY: the view is live; the selector takes a screen point.
+            let hit: *mut AnyObject =
+                unsafe { msg_send![&*view, accessibilityHitTest: NSPoint::new(50., 50.)] };
+            assert_eq!(
+                hit,
+                answer(),
+                "the content view's hit test answers for the GPUI view"
+            );
+        });
+    }
+
+    /// Inside a content view without AccessKit, whose own hit test descends into its subviews,
+    /// the GPUI view's hand-off returns instead of recursing.
+    #[test]
+    fn a_hit_test_without_accesskit_does_not_recurse() {
+        autoreleasepool(|_| {
+            let (_content, view) = gpui_view_in(class!(NSView));
+            // SAFETY: the view is live; the selector takes a screen point.
+            let _: *mut AnyObject =
+                unsafe { msg_send![&*view, accessibilityHitTest: NSPoint::new(50., 50.)] };
+        });
     }
 }
