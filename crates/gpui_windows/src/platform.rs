@@ -1746,20 +1746,49 @@ fn file_save_dialog(
         };
     }
 
-    if let Some(suggested_name) = suggested_name {
+    if let Some(suggested_name) = &suggested_name {
         unsafe {
             dialog
-                .SetFileName(&HSTRING::from(suggested_name))
+                .SetFileName(&HSTRING::from(suggested_name.as_str()))
                 .context("failed to set file name")
                 .log_err()
         };
     }
 
+    // The suggested name's extension, when it has one, gets its own filter in front of All files,
+    // so the dialog opens on that type. The filter strings are owned here until Show returns.
+    let extension = suggested_name
+        .as_deref()
+        .and_then(|name| Path::new(name).extension()?.to_str())
+        .filter(|extension| !extension.is_empty());
+    let extension_filter = extension.map(|extension| {
+        (
+            HSTRING::from(format!("{} file", extension.to_uppercase())),
+            HSTRING::from(format!("*.{extension}")),
+        )
+    });
+    let mut filters = Vec::with_capacity(2);
+    if let Some((name, spec)) = &extension_filter {
+        filters.push(Common::COMDLG_FILTERSPEC {
+            pszName: PCWSTR(name.as_ptr()),
+            pszSpec: PCWSTR(spec.as_ptr()),
+        });
+    }
+    filters.push(Common::COMDLG_FILTERSPEC {
+        pszName: windows::core::w!("All files"),
+        pszSpec: windows::core::w!("*.*"),
+    });
+    // SetDefaultExtension takes the extension without its dot, so a bare typed name gets it.
+    let default_extension = extension.map(HSTRING::from);
+
     unsafe {
-        dialog.SetFileTypes(&[Common::COMDLG_FILTERSPEC {
-            pszName: windows::core::w!("All files"),
-            pszSpec: windows::core::w!("*.*"),
-        }])?;
+        dialog.SetFileTypes(&filters)?;
+        if let Some(default_extension) = &default_extension {
+            dialog
+                .SetDefaultExtension(default_extension)
+                .context("failed to set default extension")
+                .log_err();
+        }
         if let Err(error) = dialog.Show(window) {
             if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
                 return Ok(None);
