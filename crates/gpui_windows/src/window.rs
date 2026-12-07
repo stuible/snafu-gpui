@@ -118,6 +118,8 @@ pub(crate) struct WindowsWindowInner {
     pub(crate) pending_layout: std::sync::Mutex<Option<gpui::WindowControlLayout>>,
     /// Snafu: bumped on every metric change so stale layouts never apply.
     pub(crate) metric_revision: std::sync::atomic::AtomicU64,
+    /// The platform's app identity; a native prompt is captioned with its name when set.
+    pub(crate) app_identity: Rc<RefCell<Option<(String, String)>>>,
 }
 
 impl WindowsWindowState {
@@ -313,6 +315,7 @@ impl WindowsWindowInner {
             caption_state: std::sync::Mutex::new(CaptionChromeState::default()),
             pending_layout: std::sync::Mutex::new(None),
             metric_revision: std::sync::atomic::AtomicU64::new(0),
+            app_identity: context.app_identity.clone(),
         }))
     }
 
@@ -508,6 +511,7 @@ struct WindowCreateContext {
     invalidate_devices: Arc<AtomicBool>,
     draw_coordinator: Rc<DrawCoordinator>,
     parent_hwnd: Option<HWND>,
+    app_identity: Rc<RefCell<Option<(String, String)>>>,
 }
 
 impl WindowsWindow {
@@ -535,6 +539,7 @@ impl WindowsWindow {
             directx_devices,
             invalidate_devices,
             draw_coordinator,
+            app_identity,
         } = creation_info;
         register_window_class(icon);
         let parent_hwnd = if params.kind == WindowKind::Dialog {
@@ -621,6 +626,7 @@ impl WindowsWindow {
             invalidate_devices,
             draw_coordinator,
             parent_hwnd,
+            app_identity,
         };
         let creation_result = unsafe {
             CreateWindowExW(
@@ -826,6 +832,13 @@ impl PlatformWindow for WindowsWindow {
         let msg = msg.to_string();
         let detail_string = detail.map(|detail| detail.to_string());
         let answers = answers.to_vec();
+        // The dialog runs on another thread, so the caption is copied out of the shared identity.
+        let app_name = self
+            .0
+            .app_identity
+            .borrow()
+            .as_ref()
+            .map(|(_, name)| name.clone());
         let dialog = crate::dialog::show_dialog(
             Some(self.0.dialog_owner.clone()),
             &self.0.executor,
@@ -851,7 +864,13 @@ impl PlatformWindow for WindowsWindow {
                             main_icon = TD_ERROR_ICON;
                         }
                     };
-                    config.pszWindowTitle = title;
+                    // The app's name captions the prompt when it has been set; otherwise the
+                    // level's word stays as the caption.
+                    let app_title = app_name.map(HSTRING::from);
+                    config.pszWindowTitle = match &app_title {
+                        Some(app_title) => PCWSTR::from_raw(app_title.as_ptr()),
+                        None => title,
+                    };
                     config.Anonymous1.pszMainIcon = main_icon;
                     let instruction = HSTRING::from(msg);
                     config.pszMainInstruction = PCWSTR::from_raw(instruction.as_ptr());

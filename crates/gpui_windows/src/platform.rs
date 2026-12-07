@@ -74,7 +74,9 @@ pub struct WindowsPlatform {
     power_saving_notification: RefCell<Option<HPOWERNOTIFY>>,
     disable_direct_composition: bool,
     has_package_identity: bool,
-    app_identity: RefCell<Option<(String, String)>>,
+    /// The identifier and name from `set_app_identity`. Shared with each window, so a native
+    /// prompt can be captioned with the app's name whenever it is set.
+    app_identity: Rc<RefCell<Option<(String, String)>>>,
     system_notifications: RefCell<SystemNotificationState>,
 }
 
@@ -299,7 +301,7 @@ impl WindowsPlatform {
             has_package_identity: has_package_identity(),
             drop_target_helper,
             invalidate_devices: Arc::new(AtomicBool::new(false)),
-            app_identity: RefCell::new(None),
+            app_identity: Rc::new(RefCell::new(None)),
             system_notifications: RefCell::new(SystemNotificationState::new()),
         })
     }
@@ -332,6 +334,7 @@ impl WindowsPlatform {
             directx_devices: self.inner.state.directx_devices.borrow().clone().unwrap(),
             invalidate_devices: self.invalidate_devices.clone(),
             draw_coordinator: self.inner.state.draw_coordinator.clone(),
+            app_identity: self.app_identity.clone(),
         }
     }
 
@@ -975,6 +978,11 @@ impl Platform for WindowsPlatform {
     }
 
     fn set_app_identity(&self, identifier: &str, name: &str) {
+        // Recorded first: native prompts are captioned with the name even when the system
+        // already grants the AUMID to a packaged process. Notifications read it only without
+        // package identity, so recording it here does not change them.
+        *self.app_identity.borrow_mut() = Some((identifier.to_string(), name.to_string()));
+
         // If the process has package identity, it's automatally granted an AUMID by the system.
         if self.has_package_identity {
             return;
@@ -989,7 +997,6 @@ impl Platform for WindowsPlatform {
         } {
             log::warn!("failed to set the process AppUserModelID: {error}");
         }
-        *self.app_identity.borrow_mut() = Some((identifier.to_string(), name.to_string()));
     }
 
     fn show_system_notification(&self, notification: gpui::SystemNotification) {
@@ -1582,6 +1589,8 @@ pub(crate) struct WindowCreationInfo {
     pub(crate) invalidate_devices: Arc<AtomicBool>,
     /// Shared with [`WindowsPlatformState::draw_coordinator`] and every other window.
     pub(crate) draw_coordinator: Rc<DrawCoordinator>,
+    /// The app identity set on the platform, shared so native prompts read its name.
+    pub(crate) app_identity: Rc<RefCell<Option<(String, String)>>>,
 }
 
 struct PlatformWindowCreateContext {
