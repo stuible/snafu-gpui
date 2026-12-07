@@ -2509,12 +2509,16 @@ impl PlatformWindow for MacWindow {
         };
         let action_handler = A11yActionHandler(callbacks.action);
 
+        // The window may already be key (it is ordered front before GPUI connects accessibility).
+        // AccessKit reports no focused element while it believes the view is unfocused, and only
+        // learns otherwise from the next key-status change, so start it with the real state.
+        let is_key = lock.native_window().isKeyWindow();
         // `GPUIView` implements the `NSView` accessibility methods itself and forwards them to
         // this adapter. `accesskit_macos::SubclassingAdapter` is not used because restoring the
         // view's class when it is dropped corrupts the KVO isa-swizzling AppKit's Touch Bar
         // support has applied to the view, making AppKit throw while the window closes.
         let adapter = unsafe {
-            accesskit_macos::Adapter::new(lock.native_view.as_ptr().cast(), false, action_handler)
+            accesskit_macos::Adapter::new(lock.native_view.as_ptr().cast(), is_key, action_handler)
         };
 
         lock.accesskit = Some(Rc::new(RefCell::new(AccessKitState {
